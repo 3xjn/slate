@@ -34,10 +34,10 @@ type Client struct {
 
 func FromEnv(httpClient *http.Client, endpoint, model string) (*Client, error) {
 	if endpoint == "" {
-		endpoint = os.Getenv("SWATCH_EMBED_URL")
+		endpoint = os.Getenv("SLATE_EMBED_URL")
 	}
 	if model == "" {
-		model = os.Getenv("SWATCH_EMBED_MODEL")
+		model = os.Getenv("SLATE_EMBED_MODEL")
 	}
 	if endpoint != "" {
 		u, err := url.Parse(endpoint)
@@ -54,7 +54,7 @@ func FromEnv(httpClient *http.Client, endpoint, model string) (*Client, error) {
 		if model == "" {
 			model = openAIModel
 		}
-		return &Client{httpClient, "custom", u.String(), model, os.Getenv("SWATCH_EMBED_API_KEY")}, nil
+		return &Client{httpClient, "custom", u.String(), model, os.Getenv("SLATE_EMBED_API_KEY")}, nil
 	}
 	if key := os.Getenv("GEMINI_API_KEY"); key != "" {
 		return &Client{httpClient, "gemini", geminiURL, geminiModel, key}, nil

@@ -38,7 +38,7 @@ func TestGeminiTasksAndNormalization(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"embeddings": []map[string]any{{"values": vector}}})
 	}))
 	defer server.Close()
-	t.Setenv("SWATCH_EMBED_URL", "")
+	t.Setenv("SLATE_EMBED_URL", "")
 	t.Setenv("GEMINI_API_KEY", "test-gemini")
 	transport := server.Client().Transport
 	httpClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -72,7 +72,7 @@ func TestGeminiTasksAndNormalization(t *testing.T) {
 }
 
 func TestOpenAIProvider(t *testing.T) {
-	t.Setenv("SWATCH_EMBED_URL", "")
+	t.Setenv("SLATE_EMBED_URL", "")
 	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv("OPENAI_API_KEY", "test-openai")
 	httpClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -117,7 +117,7 @@ func TestCustomOpenAICompatibleResponse(t *testing.T) {
 		w.Write([]byte(`{"data":[{"index":1,"embedding":[0,9]},{"index":0,"embedding":[2,0]}]}`))
 	}))
 	defer server.Close()
-	t.Setenv("SWATCH_EMBED_API_KEY", "local-key")
+	t.Setenv("SLATE_EMBED_API_KEY", "local-key")
 	t.Setenv("OPENAI_API_KEY", "hosted-key")
 	client, err := FromEnv(server.Client(), server.URL+"/v1", "local-model")
 	if err != nil {

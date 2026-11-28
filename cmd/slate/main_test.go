@@ -12,7 +12,7 @@ import (
 )
 
 func TestCustomRegistryCommands(t *testing.T) {
-	t.Setenv("SWATCH_CACHE_DIR", t.TempDir())
+	t.Setenv("SLATE_CACHE_DIR", t.TempDir())
 	mux := http.NewServeMux()
 	mux.HandleFunc("/registry.json", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"items":[{"name":"inbox","type":"registry:block","description":"Grouped message threads","categories":["chat"]}]}`)
@@ -29,10 +29,10 @@ func TestCustomRegistryCommands(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
 		if err := app.run(context.Background(), append(args, "--json")); err != nil {
-			t.Fatalf("swatch %v: %v (%s)", args, err, &stderr)
+			t.Fatalf("slate %v: %v (%s)", args, err, &stderr)
 		}
 		if err := json.Unmarshal(stdout.Bytes(), result); err != nil {
-			t.Fatalf("swatch %v produced invalid JSON: %s", args, &stdout)
+			t.Fatalf("slate %v produced invalid JSON: %s", args, &stdout)
 		}
 	}
 	run(&map[string]any{}, "registry", "add", "acme", server.URL+"/registry.json", "--install-prefix", "@acme")

@@ -16,13 +16,13 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/asher/swatch/internal/embed"
-	"github.com/asher/swatch/internal/registry"
-	"github.com/asher/swatch/internal/search"
-	"github.com/asher/swatch/internal/store"
+	"github.com/asher/slate/internal/embed"
+	"github.com/asher/slate/internal/registry"
+	"github.com/asher/slate/internal/search"
+	"github.com/asher/slate/internal/store"
 )
 
-const usage = `Usage: swatch <command> [options]
+const usage = `Usage: slate <command> [options]
 
 Commands:
   sync       Refresh catalogs and cache embeddings
@@ -31,7 +31,7 @@ Commands:
   list       Browse catalog items
   registry   List, add, or remove custom registries
 
-Run swatch <command> --help for options.`
+Run slate <command> --help for options.`
 
 type app struct {
 	client *http.Client
@@ -44,7 +44,7 @@ func main() {
 	defer stop()
 	app := app{&http.Client{Timeout: 45 * time.Second}, os.Stdout, os.Stderr}
 	if err := app.run(ctx, os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "swatch:", err)
+		fmt.Fprintln(os.Stderr, "slate:", err)
 		os.Exit(1)
 	}
 }
@@ -67,7 +67,7 @@ func (a app) run(ctx context.Context, args []string) error {
 	case "registry":
 		err = a.registry(ctx, args[1:])
 	default:
-		err = fmt.Errorf("unknown command %q (see swatch --help)", args[0])
+		err = fmt.Errorf("unknown command %q (see slate --help)", args[0])
 	}
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -126,7 +126,7 @@ func embeddingFlags(f *flag.FlagSet) (*string, *string) {
 }
 
 func (a app) sync(ctx context.Context, args []string) error {
-	f, jsonOut := a.flags("sync", "swatch sync [options]")
+	f, jsonOut := a.flags("sync", "slate sync [options]")
 	filter := f.String("registry", "", "Refresh only this registry")
 	noEmbed := f.Bool("no-embed", false, "Refresh catalogs without requesting embeddings")
 	endpoint, model := embeddingFlags(f)
@@ -178,7 +178,7 @@ func (a app) sync(ctx context.Context, args []string) error {
 }
 
 func (a app) search(ctx context.Context, args []string) error {
-	f, jsonOut := a.flags("search", "swatch search <query> [options]")
+	f, jsonOut := a.flags("search", "slate search <query> [options]")
 	limit := f.Int("limit", 10, "Maximum results")
 	filter := f.String("registry", "", "Search only this registry")
 	kind := f.String("type", "all", "Item type (ui, block, or all)")
@@ -255,7 +255,7 @@ func (a app) search(ctx context.Context, args []string) error {
 }
 
 func (a app) list(ctx context.Context, args []string) error {
-	f, jsonOut := a.flags("list", "swatch list [options]")
+	f, jsonOut := a.flags("list", "slate list [options]")
 	filter := f.String("registry", "", "List only this registry")
 	kind := f.String("type", "all", "Item type (ui, block, or all)")
 	category := f.String("category", "", "Require an exact category match")
@@ -296,18 +296,18 @@ func (a app) list(ctx context.Context, args []string) error {
 
 func (a app) registry(ctx context.Context, args []string) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		_, err := fmt.Fprintln(a.out, "Usage: swatch registry <list|add|remove> [options]\n\nRun swatch registry <command> --help for options.")
+		_, err := fmt.Fprintln(a.out, "Usage: slate registry <list|add|remove> [options]\n\nRun slate registry <command> --help for options.")
 		return err
 	}
 	command := args[0]
 	var usage string
 	switch command {
 	case "list":
-		usage = "swatch registry list [options]"
+		usage = "slate registry list [options]"
 	case "add":
-		usage = "swatch registry add <name> <url> [options]"
+		usage = "slate registry add <name> <url> [options]"
 	case "remove":
-		usage = "swatch registry remove <name> [options]"
+		usage = "slate registry remove <name> [options]"
 	default:
 		return fmt.Errorf("unknown registry command %q", command)
 	}
@@ -390,7 +390,7 @@ type itemView struct {
 }
 
 func (a app) show(ctx context.Context, args []string) error {
-	f, jsonOut := a.flags("show", "swatch show <id> [options]")
+	f, jsonOut := a.flags("show", "slate show <id> [options]")
 	source := f.Bool("source", false, "Include source files")
 	docs := f.Bool("docs", false, "Include documentation links, notes, and available Markdown")
 	pos, err := parse(f, args)
@@ -544,6 +544,6 @@ func oneLine(value string) string { return strings.Join(strings.Fields(value), "
 
 func (a app) warnings(warnings []string) {
 	for _, warning := range warnings {
-		fmt.Fprintln(a.errOut, "swatch:", warning)
+		fmt.Fprintln(a.errOut, "slate:", warning)
 	}
 }

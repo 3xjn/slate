@@ -11,13 +11,13 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/asher/swatch/internal/embed"
-	"github.com/asher/swatch/internal/registry"
+	"github.com/asher/slate/internal/embed"
+	"github.com/asher/slate/internal/registry"
 )
 
 func TestRegistryPersistenceAndRemoval(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("SWATCH_CACHE_DIR", dir)
+	t.Setenv("SLATE_CACHE_DIR", dir)
 	ctx := context.Background()
 	s, err := Open()
 	if err != nil {
@@ -71,7 +71,7 @@ func TestRegistryPersistenceAndRemoval(t *testing.T) {
 }
 
 func TestSyncReembedsOnlyChangedItems(t *testing.T) {
-	t.Setenv("SWATCH_CACHE_DIR", t.TempDir())
+	t.Setenv("SLATE_CACHE_DIR", t.TempDir())
 	var revision, requested atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/registry.json", func(w http.ResponseWriter, r *http.Request) {

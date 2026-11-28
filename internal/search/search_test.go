@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/asher/swatch/internal/registry"
+	"github.com/asher/slate/internal/registry"
 )
 
 func item(name, kind, description string) registry.Item {

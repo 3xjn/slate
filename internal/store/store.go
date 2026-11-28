@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/asher/swatch/internal/registry"
+	"github.com/asher/slate/internal/registry"
 )
 
 type Store struct {
@@ -18,7 +18,7 @@ type Store struct {
 }
 
 func Open() (Store, error) {
-	if dir := os.Getenv("SWATCH_CACHE_DIR"); dir != "" {
+	if dir := os.Getenv("SLATE_CACHE_DIR"); dir != "" {
 		return Store{dir, dir}, nil
 	}
 	cache, err := os.UserCacheDir()
@@ -32,7 +32,7 @@ func Open() (Store, error) {
 	if local := os.Getenv("LOCALAPPDATA"); local != "" {
 		cache, config = local, local
 	}
-	return Store{filepath.Join(cache, "swatch"), filepath.Join(config, "swatch")}, nil
+	return Store{filepath.Join(cache, "slate"), filepath.Join(config, "slate")}, nil
 }
 
 type Catalog struct {
@@ -150,7 +150,7 @@ func (s Store) Lock(ctx context.Context) (func(), error) {
 		}
 		unlock, busy, err := tryLock(path)
 		if err != nil {
-			return nil, fmt.Errorf("lock swatch store: %w", err)
+			return nil, fmt.Errorf("lock slate store: %w", err)
 		}
 		if !busy {
 			return unlock, nil
@@ -183,7 +183,7 @@ func write(path string, data any) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".swatch-*")
+	f, err := os.CreateTemp(dir, ".slate-*")
 	if err != nil {
 		return err
 	}
