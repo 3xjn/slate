@@ -2,16 +2,16 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync/atomic"
+	"strings"
 	"testing"
 
 	"github.com/3xjn/slate/internal/embed"
+	"github.com/3xjn/slate/internal/embed/testmodel"
 	"github.com/3xjn/slate/internal/registry"
 )
 
@@ -50,7 +50,7 @@ func TestRegistryPersistenceAndRemoval(t *testing.T) {
 	}
 	item := registry.Item{ID: "@acme/widget"}
 	idx.Catalogs[config.Name] = Catalog{config, []registry.Item{item}}
-	idx.Vectors["model"] = map[string][]float32{item.Hash(): {1}}
+	idx.Vectors[embed.Space] = map[string][]float32{item.Hash(): {1}}
 	if err := s.SaveIndex(idx); err != nil {
 		t.Fatal(err)
 	}
@@ -71,58 +71,56 @@ func TestRegistryPersistenceAndRemoval(t *testing.T) {
 }
 
 func TestSyncReembedsOnlyChangedItems(t *testing.T) {
-	t.Setenv("SLATE_CACHE_DIR", t.TempDir())
-	var revision, requested atomic.Int32
-	mux := http.NewServeMux()
-	mux.HandleFunc("/registry.json", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"items":[{"name":"slider","type":"registry:ui","description":"revision %d"},{"name":"panel","type":"registry:block"}]}`, revision.Load())
-	})
-	mux.HandleFunc("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
-		var request struct{ Input []string }
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
+	dir := t.TempDir()
+	t.Setenv("SLATE_CACHE_DIR", dir)
+	testmodel.Write(t, dir)
+	revision, requests := 0, 0
+	const catalogURL = "https://example.com/registry.json"
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != catalogURL {
+			t.Fatalf("unexpected request: %s", r.URL)
 		}
-		var embeddings []map[string]any
-		for i := range request.Input {
-			embeddings = append(embeddings, map[string]any{"index": i, "embedding": []float32{1, 2}})
-			requested.Add(1)
-		}
-		json.NewEncoder(w).Encode(map[string]any{"data": embeddings})
-	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
+		requests++
+		body := fmt.Sprintf(`{"items":[{"name":"slider","type":"registry:ui","description":"revision %d"},{"name":"panel","type":"registry:block"}]}`, revision)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
 	ctx := context.Background()
 	s, err := Open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	config, err := registry.Custom("acme", server.URL+"/registry.json", "", "")
+	config, err := registry.Custom("acme", catalogURL, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Add(ctx, config); err != nil {
 		t.Fatal(err)
 	}
-	provider, err := embed.FromEnv(server.Client(), server.URL, "local-test")
+	model, err := s.Model(ctx, client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sync := func(client *embed.Client, embedded, reused int) {
+	sync := func(model *embed.Model, embedded, reused int) {
 		t.Helper()
-		report, err := s.Sync(ctx, server.Client(), []string{config.Name}, client, false)
+		report, err := s.Sync(ctx, client, []string{config.Name}, model)
 		if err != nil || report.Items != 2 || report.Embedded != embedded || report.Reused != reused {
 			t.Fatalf("unexpected sync: %+v (%v)", report, err)
 		}
+		if model != nil && (report.Dimensions != 2 || report.Model != embed.Name) {
+			t.Fatalf("unexpected embedding model: %+v", report)
+		}
 	}
-	sync(provider, 2, 0)
-	sync(provider, 0, 2)
-	revision.Add(1)
+	sync(model, 2, 0)
+	sync(model, 0, 2)
+	revision++
 	sync(nil, 0, 0)
-	sync(provider, 1, 1)
+	sync(model, 1, 1)
 	idx, err := s.Index()
-	if err != nil || requested.Load() != 3 || len(idx.Vectors[provider.Space()]) != 2 {
-		t.Fatalf("unexpected vectors: count=%d requested=%d err=%v", len(idx.Vectors[provider.Space()]), requested.Load(), err)
+	if err != nil || requests != 4 || len(idx.Vectors[embed.Space]) != 2 {
+		t.Fatalf("unexpected cache: %d vectors, %d requests, %v", len(idx.Vectors[embed.Space]), requests, err)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/3xjn/slate/internal/embed"
 	"github.com/3xjn/slate/internal/registry"
 )
 
@@ -54,7 +56,16 @@ func (s Store) Index() (Index, error) {
 	if idx.Vectors == nil {
 		idx.Vectors = make(map[string]map[string][]float32)
 	}
+	for space := range idx.Vectors {
+		if space != embed.Space {
+			delete(idx.Vectors, space)
+		}
+	}
 	return idx, err
+}
+
+func (s Store) Model(ctx context.Context, client *http.Client) (*embed.Model, error) {
+	return embed.Open(ctx, client, s.cache)
 }
 
 func (s Store) SaveIndex(idx Index) error {

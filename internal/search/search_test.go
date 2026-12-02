@@ -1,10 +1,13 @@
 package search
 
 import (
+	"context"
 	"math"
 	"slices"
 	"testing"
 
+	"github.com/3xjn/slate/internal/embed"
+	"github.com/3xjn/slate/internal/embed/testmodel"
 	"github.com/3xjn/slate/internal/registry"
 )
 
@@ -55,5 +58,29 @@ func TestReciprocalRankFusionWithMockVectors(t *testing.T) {
 	}
 	if want := 1.0/61 + 1.0/62; math.Abs(got[0].Score-want) > 1e-12 {
 		t.Fatalf("fusion score = %v, want %v", got[0].Score, want)
+	}
+}
+
+func TestHybridRankingWithLocalEmbeddings(t *testing.T) {
+	dir := t.TempDir()
+	testmodel.Write(t, dir)
+	model, err := embed.Open(context.Background(), nil, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []registry.Item{
+		item("slider", "ui", "Panel"),
+		item("thread", "block", "Conversation"),
+		item("inbox", "block", "Inbox"),
+	}
+	vectors := make(map[string][]float32)
+	for _, item := range items {
+		vectors[item.Hash()] = model.Embed(item.EmbeddingText())
+	}
+	query := "chat thread"
+	lexical := Rank(items, query, nil, nil, 3)
+	hybrid := Rank(items, query, model.Embed(query), vectors, 3)
+	if len(lexical) != 1 || len(hybrid) != 3 || hybrid[0].Name != "thread" || hybrid[1].Name != "inbox" || hybrid[0].Score <= hybrid[1].Score {
+		t.Fatalf("lexical %v, hybrid %v", lexical, hybrid)
 	}
 }

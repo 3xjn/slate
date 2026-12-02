@@ -120,16 +120,10 @@ func (a app) json(value any) error {
 	return encoder.Encode(value)
 }
 
-func embeddingFlags(f *flag.FlagSet) (*string, *string) {
-	return f.String("embed-url", "", "OpenAI-compatible embeddings endpoint"),
-		f.String("embed-model", "", "Model name for a custom embedding endpoint")
-}
-
 func (a app) sync(ctx context.Context, args []string) error {
 	f, jsonOut := a.flags("sync", "slate sync [options]")
 	filter := f.String("registry", "", "Refresh only this registry")
-	noEmbed := f.Bool("no-embed", false, "Refresh catalogs without requesting embeddings")
-	endpoint, model := embeddingFlags(f)
+	noEmbed := f.Bool("no-embed", false, "Refresh catalogs without loading the local model")
 	pos, err := parse(f, args)
 	if err != nil {
 		return err
@@ -140,13 +134,6 @@ func (a app) sync(ctx context.Context, args []string) error {
 	s, err := store.Open()
 	if err != nil {
 		return err
-	}
-	var provider *embed.Client
-	if !*noEmbed {
-		provider, err = embed.FromEnv(a.client, *endpoint, *model)
-		if err != nil {
-			return err
-		}
 	}
 	configs, err := s.Registries()
 	if err != nil {
@@ -163,7 +150,16 @@ func (a app) sync(ctx context.Context, args []string) error {
 	for _, config := range configs {
 		names = append(names, config.Name)
 	}
-	report, syncErr := s.Sync(ctx, a.client, names, provider, false)
+	var model *embed.Model
+	var modelErr error
+	if !*noEmbed {
+		model, modelErr = s.Model(ctx, a.client)
+	}
+	report, syncErr := s.Sync(ctx, a.client, names, model)
+	if modelErr != nil {
+		report.Warnings = append(report.Warnings, modelErr.Error())
+		syncErr = errors.Join(modelErr, syncErr)
+	}
 	if *jsonOut {
 		return errors.Join(a.json(report), syncErr)
 	}
@@ -182,8 +178,7 @@ func (a app) search(ctx context.Context, args []string) error {
 	limit := f.Int("limit", 10, "Maximum results")
 	filter := f.String("registry", "", "Search only this registry")
 	kind := f.String("type", "all", "Item type (ui, block, or all)")
-	offline := f.Bool("offline", false, "Use lexical search without requesting embeddings")
-	endpoint, model := embeddingFlags(f)
+	offline := f.Bool("offline", false, "Use lexical search and cached catalogs only")
 	pos, err := parse(f, args)
 	if err != nil {
 		return err
@@ -199,14 +194,12 @@ func (a app) search(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	var provider *embed.Client
+	var model *embed.Model
+	var modelErr error
 	if !*offline {
-		provider, err = embed.FromEnv(a.client, *endpoint, *model)
-		if err != nil {
-			return err
-		}
+		model, modelErr = s.Model(ctx, a.client)
 	}
-	items, idx, warnings, err := s.Catalogs(ctx, a.client, *filter, provider)
+	items, idx, warnings, err := s.Catalogs(ctx, a.client, *filter, model, *offline)
 	if err != nil {
 		return err
 	}
@@ -214,18 +207,16 @@ func (a app) search(ctx context.Context, args []string) error {
 	mode := "lexical"
 	var vectors map[string][]float32
 	var queryVector []float32
-	if provider != nil {
-		vectors = idx.Vectors[provider.Space()]
-		if slices.ContainsFunc(items, func(item registry.Item) bool { return len(vectors[item.Hash()]) > 0 }) {
-			embedded, err := provider.Embed(ctx, []string{query}, true)
-			switch {
-			case err != nil:
-				warnings = append(warnings, err.Error())
-			case slices.ContainsFunc(items, func(item registry.Item) bool { return len(vectors[item.Hash()]) == len(embedded[0]) }):
-				queryVector, mode = embedded[0], "hybrid"
-			default:
-				warnings = append(warnings, "query embedding dimensions differ from the cached index")
-			}
+	if modelErr != nil {
+		warnings = append(warnings, modelErr.Error())
+	}
+	if model != nil {
+		vectors = idx.Vectors[embed.Space]
+		queryVector = model.Embed(query)
+		if len(queryVector) > 0 && slices.ContainsFunc(items, func(item registry.Item) bool {
+			return len(vectors[item.Hash()]) == len(queryVector)
+		}) {
+			mode = "hybrid"
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -273,7 +264,7 @@ func (a app) list(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	items, _, warnings, err := s.Catalogs(ctx, a.client, *filter, nil)
+	items, _, warnings, err := s.Catalogs(ctx, a.client, *filter, nil, false)
 	if err != nil {
 		return err
 	}
@@ -411,7 +402,7 @@ func (a app) show(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	items, idx, warnings, err := s.Catalogs(ctx, a.client, filter, nil)
+	items, idx, warnings, err := s.Catalogs(ctx, a.client, filter, nil, false)
 	if err != nil {
 		return err
 	}

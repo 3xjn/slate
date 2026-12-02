@@ -4,11 +4,11 @@
   <p>Semantic and lexical CLI search for <a href="https://coss.com/ui">Coss UI</a>, <a href="https://ui.shadcn.com">shadcn/ui</a>, and custom component registries.</p>
 </div>
 
-Designed for both humans and coding agents—find matching primitives and composed patterns by intent, inspect exported symbols and docs, and get the exact install command without guessing.
+Slate combines a small local static embedding model (`potion-base-8M`, cached automatically on first sync or search) with BM25 for offline hybrid search with zero API keys.
 
 ## Install
 
-Requires Go 1.25+:
+Requires Go 1.25+.
 
 ```sh
 go install github.com/3xjn/slate/cmd/slate@latest
@@ -17,7 +17,7 @@ go install github.com/3xjn/slate/cmd/slate@latest
 ## Quick start
 
 ```sh
-# Search by intent (auto-syncs catalogs on first run)
+# Search by intent (downloads catalogs and the model on first run)
 slate search "search bar with grouped autocomplete suggestions"
 slate search "floating map layer toggle toolbar" --type block --limit 5 --json
 
@@ -31,31 +31,13 @@ slate show @shadcn/chart --source --json
 
 | Command | Description |
 | :--- | :--- |
-| `slate search <query>` | Hybrid semantic + lexical search (`--limit`, `--registry`, `--type ui\|block`, `--offline`, `--json`) |
+| `slate search <query>` | Hybrid search (`--limit`, `--registry`, `--type ui\|block`) |
 | `slate show <id>` | Show install command, dependencies, and exported React symbols (`--docs`, `--source`, `--json`) |
-| `slate sync` | Refresh registry catalogs and cache embeddings (`--registry`, `--no-embed`, `--json`) |
+| `slate sync` | Refresh catalogs and cache local embeddings (`--registry`, `--no-embed`) |
 | `slate list` | Browse indexed items (`--registry`, `--type`, `--category`, `--json`) |
 | `slate registry` | Manage custom shadcn-compatible registries (`list`, `add`, `remove`) |
 
-Every command supports `--help` and compact `--json` output.
-
-## Semantic search (optional)
-
-`slate` works offline out of the box with BM25 + UI synonym search (`mode: "lexical"`). For hybrid vector + keyword search (`mode: "hybrid"`), configure any embedding provider and run `slate sync`:
-
-| Provider | Configuration |
-| :--- | :--- |
-| **Gemini** *(default when set)* | `GEMINI_API_KEY` (`gemini-embedding-001`) |
-| **OpenAI** | `OPENAI_API_KEY` (`text-embedding-3-small`) |
-| **Local / OpenAI-compatible** | `SLATE_EMBED_URL` + `SLATE_EMBED_MODEL` (optional `SLATE_EMBED_API_KEY`) |
-
-```sh
-# Example: local Ollama embeddings
-slate sync --embed-url http://localhost:11434/v1 --embed-model nomic-embed-text
-slate search "notification banner" --embed-url http://localhost:11434/v1 --embed-model nomic-embed-text
-```
-
-Pass `--offline` to `search` (or `--no-embed` to `sync`) to skip embedding calls.
+Use `--offline` for lexical search of cached catalogs only and `--no-embed` to sync catalogs without downloading or loading the model. Every command supports `--help` and compact `--json` output.
 
 ## Custom registries
 

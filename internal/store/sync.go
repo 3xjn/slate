@@ -21,9 +21,12 @@ type SyncResult struct {
 	Warnings   []string `json:"warnings,omitempty"`
 }
 
-// Sync refreshes selected catalogs. It commits successful catalogs and embedding
-// batches together, so a retry after a provider failure can reuse those vectors.
-func (s Store) Sync(ctx context.Context, httpClient *http.Client, names []string, provider *embed.Client, missingOnly bool) (SyncResult, error) {
+// Sync refreshes selected catalogs and saves their local embeddings together.
+func (s Store) Sync(ctx context.Context, httpClient *http.Client, names []string, model *embed.Model) (SyncResult, error) {
+	return s.sync(ctx, httpClient, names, model, false)
+}
+
+func (s Store) sync(ctx context.Context, httpClient *http.Client, names []string, model *embed.Model, missingOnly bool) (SyncResult, error) {
 	report := SyncResult{Registries: []string{}}
 	unlock, err := s.Lock(ctx)
 	if err != nil {
@@ -48,6 +51,7 @@ func (s Store) Sync(ctx context.Context, httpClient *http.Client, names []string
 			continue
 		}
 		if old, exists := idx.Catalogs[name]; missingOnly && exists && old.Registry == config {
+			items = append(items, old.Items...)
 			continue
 		}
 		catalog, warning, err := registry.FetchCatalog(ctx, httpClient, config)
@@ -67,12 +71,12 @@ func (s Store) Sync(ctx context.Context, httpClient *http.Client, names []string
 		report.Items += len(catalog)
 		changed = true
 	}
-	if provider != nil {
-		if err := embedItems(ctx, idx, items, provider, &report); err != nil {
+	if model != nil {
+		if err := embedItems(ctx, idx, items, model, &report); err != nil {
 			problems = append(problems, err)
 		}
 	}
-	if changed {
+	if changed || report.Embedded > 0 {
 		idx.PruneVectors()
 		if err := s.SaveIndex(idx); err != nil {
 			return report, fmt.Errorf("save cache: %w", err)
@@ -105,44 +109,44 @@ func keepDocs(items, previous []registry.Item) {
 	}
 }
 
-func embedItems(ctx context.Context, idx Index, items []registry.Item, provider *embed.Client, report *SyncResult) error {
-	report.Model = provider.Model()
-	space := provider.Space()
-	vectors := idx.Vectors[space]
+func embedItems(ctx context.Context, idx Index, items []registry.Item, model *embed.Model, report *SyncResult) error {
+	report.Model = embed.Name
+	report.Dimensions = model.Dimensions()
+	vectors := idx.Vectors[embed.Space]
 	if vectors == nil {
 		vectors = make(map[string][]float32)
-		idx.Vectors[space] = vectors
+		idx.Vectors[embed.Space] = vectors
 	}
-	for _, vector := range vectors {
-		report.Dimensions = len(vector)
-		break
-	}
-	var hashes, texts []string
 	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		hash := item.Hash()
-		if len(vectors[hash]) > 0 {
+		if hasEmbedding(vectors, hash, report.Dimensions) {
 			report.Reused++
 			continue
 		}
-		hashes = append(hashes, hash)
-		texts = append(texts, item.EmbeddingText())
-	}
-	for start := 0; start < len(texts); start += provider.BatchSize() {
-		end := min(start+provider.BatchSize(), len(texts))
-		batch, err := provider.Embed(ctx, texts[start:end], false)
-		if err != nil {
-			return err
-		}
-		if report.Dimensions != 0 && report.Dimensions != len(batch[0]) {
-			return fmt.Errorf("%s returned %d dimensions, cached vectors use %d; configure a distinct embedding model or clear the index", provider.Model(), len(batch[0]), report.Dimensions)
-		}
-		report.Dimensions = len(batch[0])
-		for i, vector := range batch {
-			vectors[hashes[start+i]] = vector
-		}
-		report.Embedded += len(batch)
+		vectors[hash] = model.Embed(item.EmbeddingText())
+		report.Embedded++
 	}
 	return nil
+}
+
+func hasEmbedding(vectors map[string][]float32, hash string, dim int) bool {
+	vector, exists := vectors[hash]
+	return exists && (vector == nil || len(vector) == dim)
+}
+
+func needsEmbeddings(items []registry.Item, idx Index, model *embed.Model) bool {
+	if model != nil {
+		vectors := idx.Vectors[embed.Space]
+		for _, item := range items {
+			if !hasEmbedding(vectors, item.Hash(), model.Dimensions()) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func SelectRegistry(all []registry.Registry, name string) (registry.Registry, error) {
@@ -155,9 +159,9 @@ func SelectRegistry(all []registry.Registry, name string) (registry.Registry, er
 	return registry.Registry{}, fmt.Errorf("unknown registry %q", name)
 }
 
-// Catalogs loads snapshots and fetches missing catalogs only. A usable subset
-// stays available if a different registry is unreachable.
-func (s Store) Catalogs(ctx context.Context, client *http.Client, filter string, provider *embed.Client) ([]registry.Item, Index, []string, error) {
+// Catalogs loads snapshots and fills in missing catalogs and local vectors.
+// A usable subset stays available if a different registry is unreachable.
+func (s Store) Catalogs(ctx context.Context, client *http.Client, filter string, model *embed.Model, offline bool) ([]registry.Item, Index, []string, error) {
 	all, err := s.Registries()
 	if err != nil {
 		return nil, Index{}, nil, err
@@ -175,14 +179,14 @@ func (s Store) Catalogs(ctx context.Context, client *http.Client, filter string,
 	}
 	var missing []string
 	for _, r := range all {
-		if catalog, exists := idx.Catalogs[r.Name]; !exists || catalog.Registry != r {
+		if catalog, exists := idx.Catalogs[r.Name]; !exists || catalog.Registry != r || needsEmbeddings(catalog.Items, idx, model) {
 			missing = append(missing, r.Name)
 		}
 	}
 	var warnings []string
 	var syncErr error
-	if len(missing) > 0 {
-		report, err := s.Sync(ctx, client, missing, provider, true)
+	if !offline && len(missing) > 0 {
+		report, err := s.sync(ctx, client, missing, model, true)
 		warnings, syncErr = report.Warnings, err
 		idx, err = s.Index()
 		if err != nil {
@@ -199,6 +203,9 @@ func (s Store) Catalogs(ctx context.Context, client *http.Client, filter string,
 	}
 	if !available && syncErr != nil {
 		return nil, idx, warnings, syncErr
+	}
+	if !available && offline {
+		return nil, idx, nil, fmt.Errorf("no cached catalogs available, run slate sync first")
 	}
 	registry.Sort(items)
 	return items, idx, warnings, nil

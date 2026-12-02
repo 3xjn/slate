@@ -1,130 +1,161 @@
 package embed
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
-	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
+func weightsFile(t *testing.T, header string, values any) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	if err := binary.Write(&data, binary.LittleEndian, uint64(len(header))); err != nil {
+		t.Fatal(err)
+	}
+	data.WriteString(header)
+	if err := binary.Write(&data, binary.LittleEndian, values); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
+}
+
+func TestSafetensorsDTypes(t *testing.T) {
+	for _, tc := range []struct {
+		dtype  string
+		values any
+	}{
+		{"F32", []float32{1.5, -2, 0, 0.5}},
+		{"F16", []uint16{0x3e00, 0xc000, 0x0000, 0x3800}},
+		{"BF16", []uint16{0x3fc0, 0xc000, 0x0000, 0x3f00}},
+	} {
+		t.Run(tc.dtype, func(t *testing.T) {
+			header := fmt.Sprintf(`{"embeddings":{"dtype":%q,"shape":[2,2],"data_offsets":[0,%d]},"__metadata__":{}}  `, tc.dtype, binary.Size(tc.values))
+			got, rows, dim, err := parseWeights(weightsFile(t, header, tc.values))
+			if err != nil || rows != 2 || dim != 2 || !slices.Equal(got, []float32{1.5, -2, 0, 0.5}) {
+				t.Fatalf("got %v, %d × %d, %v", got, rows, dim, err)
+			}
+		})
+	}
+	if float64(halfFloat(1)) != math.Ldexp(1, -24) || math.Float32bits(halfFloat(0x8000)) != 0x80000000 || !math.IsInf(float64(halfFloat(0x7c00)), 1) {
+		t.Fatal("invalid binary16 conversion")
+	}
+}
+
+func TestSafetensorsRejectsInvalidFiles(t *testing.T) {
+	var length [8]byte
+	binary.LittleEndian.PutUint64(length[:], math.MaxUint64)
+	valid := weightsFile(t, `{"embeddings":{"dtype":"F32","shape":[1,2],"data_offsets":[0,8]}}`, [2]float32{})
+	for name, data := range map[string][]byte{
+		"empty":      nil,
+		"length":     length[:],
+		"truncated":  valid[:len(valid)-1],
+		"bad name":   weightsFile(t, `{"weights":{"dtype":"F32","shape":[1,2],"data_offsets":[0,8]}}`, [2]float32{}),
+		"bad dtype":  weightsFile(t, `{"embeddings":{"dtype":"I32","shape":[1,2],"data_offsets":[0,8]}}`, [2]float32{}),
+		"bad shape":  weightsFile(t, `{"embeddings":{"dtype":"F32","shape":[1,3],"data_offsets":[0,8]}}`, [2]float32{}),
+		"bad offset": weightsFile(t, `{"embeddings":{"dtype":"F32","shape":[1,2],"data_offsets":[1,8]}}`, [2]float32{}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, _, _, err := parseWeights(data); err == nil {
+				t.Fatal("accepted invalid safetensors file")
+			}
+		})
+	}
+}
+
+const tokenizerJSON = `{
+	"added_tokens":[{"id":1,"content":"[MASK]","special":true}],
+	"normalizer":{"type":"BertNormalizer","clean_text":true,"handle_chinese_chars":true,"lowercase":true,"strip_accents":null},
+	"pre_tokenizer":{"type":"BertPreTokenizer"},
+	"model":{"type":"WordPiece","unk_token":"[UNK]","continuing_subword_prefix":"##","max_input_chars_per_word":12,
+		"vocab":{"[UNK]":0,"[MASK]":1,"cafe":2,"play":3,"##er":4,"##s":5,"!":6,"中":7,"文":8,"—":9,"$":10}}
+}`
+
+func TestBERTWordPiece(t *testing.T) {
+	tokenizer, err := parseTokenizer([]byte(tokenizerJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		text string
+		want []int
+	}{
+		{"\x00CAFÉ\tplay\x00ers! 中文—$", []int{2, 3, 4, 5, 6, 7, 8, 9, 10}},
+		{"cafe\u0301 [MASK] played", []int{2, 1}},
+		{"playersssssss cafe", []int{2}},
+		{"☃", nil},
+		{strings.Repeat("play ", 513), slices.Repeat([]int{3}, 512)},
+	} {
+		if got := tokenizer.encode(tc.text); !slices.Equal(got, tc.want) {
+			t.Errorf("encode(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+	if _, err := parseTokenizer([]byte(strings.Replace(tokenizerJSON, `"WordPiece"`, `"BPE"`, 1))); err == nil {
+		t.Fatal("accepted BPE")
+	}
+}
+
+func TestNormalizedMeanPooling(t *testing.T) {
+	tokenizer, err := parseTokenizer([]byte(tokenizerJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	weights := make([]float32, 2*len(tokenizer.vocab))
+	copy(weights[4:8], []float32{3, 0, 0, 4}) // cafe, play
+	m := Model{tokenizer, weights, 2}
+	a, b := m.Embed("cafe ☃ play"), m.Embed("café")
+	if !slices.Equal(a, []float32{0.6, 0.8}) || !slices.Equal(b, []float32{1, 0}) {
+		t.Fatalf("unexpected vectors: %v, %v", a, b)
+	}
+	if cos := a[0]*b[0] + a[1]*b[1]; cos != 0.6 {
+		t.Fatalf("cosine = %f", cos)
+	}
+	if m.Embed("☃") != nil || m.Embed("!") != nil {
+		t.Fatal("expected nil vectors for unknown or zero-weight terms")
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func TestGeminiTasksAndNormalization(t *testing.T) {
-	tasks := make(chan string, 2)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("x-goog-api-key") != "test-gemini" {
-			t.Error("missing Gemini authentication")
+func TestAssetDownloadRejectsPartialFilesAndReusesCache(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "models", Name)
+	body := "example model asset"
+	asset := asset{"example", int64(len(body)), fmt.Sprintf("%x", sha256.Sum256([]byte(body)))}
+	calls := 0
+	responses := []string{body[:5], strings.Repeat("x", len(body)), body}
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != modelURL+asset.name || req.Method != http.MethodGet || req.Header.Get("Authorization") != "" {
+			t.Fatalf("unexpected request: %v", req)
 		}
-		var input struct{ Requests []geminiRequest }
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Requests) != 1 {
-			t.Errorf("invalid request: %+v (%v)", input, err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		embedRequest := input.Requests[0]
-		tasks <- embedRequest.TaskType
-		if embedRequest.Model != "models/"+geminiModel || embedRequest.Size != geminiSize ||
-			embedRequest.Content.Parts[0]["text"] != "sample" {
-			t.Errorf("invalid Gemini parameters: %+v", embedRequest)
-		}
-		vector := make([]float32, geminiSize)
-		vector[0], vector[1] = 3, 4
-		json.NewEncoder(w).Encode(map[string]any{"embeddings": []map[string]any{{"values": vector}}})
-	}))
-	defer server.Close()
-	t.Setenv("SLATE_EMBED_URL", "")
-	t.Setenv("GEMINI_API_KEY", "test-gemini")
-	transport := server.Client().Transport
-	httpClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.String() != geminiURL {
-			t.Errorf("wrong Gemini endpoint: %s", req.URL)
-		}
-		clone := req.Clone(req.Context())
-		clone.URL.Scheme = "http"
-		clone.URL.Host = server.Listener.Addr().String()
-		return transport.RoundTrip(clone)
+		defer func() { calls++ }()
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(responses[calls]))}, nil
 	})}
-	client, err := FromEnv(httpClient, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if client == nil {
-		t.Fatal("Gemini client was not selected")
-	}
-	for _, query := range []bool{false, true} {
-		result, err := client.Embed(context.Background(), []string{"sample"}, query)
-		if err != nil {
-			t.Fatal(err)
+	for range 2 {
+		if _, err := asset.read(context.Background(), client, dir); err == nil {
+			t.Fatal("invalid download succeeded")
 		}
-		if got := result[0]; len(got) != geminiSize || got[0] != 0.6 || got[1] != 0.8 {
-			t.Fatalf("unexpected embedding: %v", got)
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+			t.Fatalf("partial download left files: %v (%v)", entries, err)
 		}
 	}
-	if got := []string{<-tasks, <-tasks}; !slices.Equal(got, []string{"RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"}) {
-		t.Fatalf("unexpected tasks: %v", got)
+	for range 2 {
+		data, err := asset.read(context.Background(), client, dir)
+		if err != nil || string(data) != body {
+			t.Fatalf("read %q: %v", data, err)
+		}
 	}
-}
-
-func TestOpenAIProvider(t *testing.T) {
-	t.Setenv("SLATE_EMBED_URL", "")
-	t.Setenv("GEMINI_API_KEY", "")
-	t.Setenv("OPENAI_API_KEY", "test-openai")
-	httpClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.String() != openAIURL || req.Header.Get("Authorization") != "Bearer test-openai" {
-			t.Error("wrong OpenAI endpoint or authentication")
-		}
-		var input struct {
-			Model          string
-			EncodingFormat string `json:"encoding_format"`
-			Input          []string
-		}
-		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input.Model != openAIModel ||
-			input.EncodingFormat != "float" || !slices.Equal(input.Input, []string{"chart"}) {
-			t.Errorf("invalid OpenAI request: %+v (%v)", input, err)
-		}
-		body := `{"data":[{"index":0,"embedding":[2` + strings.Repeat(",0", 1535) + `]}]}`
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-	})}
-	client, err := FromEnv(httpClient, "", "")
-	if err != nil || client == nil {
-		t.Fatalf("could not select OpenAI: %v", err)
-	}
-	got, err := client.Embed(context.Background(), []string{"chart"}, true)
-	if err != nil || len(got) != 1 || len(got[0]) != 1536 || got[0][0] != 1 {
-		t.Fatalf("unexpected embedding: %v", err)
-	}
-}
-
-func TestCustomOpenAICompatibleResponse(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/embeddings" || r.Header.Get("Authorization") != "Bearer local-key" {
-			t.Errorf("unexpected path or credentials: %s", r.URL.Path)
-		}
-		var input struct {
-			Model string
-			Input []string
-		}
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Model != "local-model" ||
-			!slices.Equal(input.Input, []string{"a", "b"}) {
-			t.Errorf("unexpected input: %+v (%v)", input, err)
-		}
-		w.Write([]byte(`{"data":[{"index":1,"embedding":[0,9]},{"index":0,"embedding":[2,0]}]}`))
-	}))
-	defer server.Close()
-	t.Setenv("SLATE_EMBED_API_KEY", "local-key")
-	t.Setenv("OPENAI_API_KEY", "hosted-key")
-	client, err := FromEnv(server.Client(), server.URL+"/v1", "local-model")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := client.Embed(context.Background(), []string{"a", "b"}, false)
-	if err != nil || len(got) != 2 || !slices.Equal(got[0], []float32{1, 0}) || !slices.Equal(got[1], []float32{0, 1}) {
-		t.Fatalf("unexpected response: %v (%v)", got, err)
+	if calls != 3 {
+		t.Fatalf("made %d requests, want 3", calls)
 	}
 }
