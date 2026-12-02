@@ -1,10 +1,8 @@
-<p align="left">
+<div align="center">
   <img src="assets/icon.png" width="72" alt="slate icon" />
-</p>
-
-# slate
-
-Semantic and lexical CLI search for [Coss UI](https://coss.com/ui), [shadcn/ui](https://ui.shadcn.com), and custom component registries.
+  <h1>slate</h1>
+  <p>Semantic and lexical CLI search for <a href="https://coss.com/ui">Coss UI</a>, <a href="https://ui.shadcn.com">shadcn/ui</a>, and custom component registries.</p>
+</div>
 
 Designed for both humans and coding agents—find matching primitives and composed patterns by intent, inspect exported symbols and docs, and get the exact install command without guessing.
 
