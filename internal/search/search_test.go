@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/asher/slate/internal/registry"
+	"github.com/3xjn/slate/internal/registry"
 )
 
 func item(name, kind, description string) registry.Item {

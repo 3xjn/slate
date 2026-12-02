@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/asher/slate/internal/embed"
-	"github.com/asher/slate/internal/registry"
+	"github.com/3xjn/slate/internal/embed"
+	"github.com/3xjn/slate/internal/registry"
 )
 
 type SyncResult struct {

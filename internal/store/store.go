@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/asher/slate/internal/registry"
+	"github.com/3xjn/slate/internal/registry"
 )
 
 type Store struct {

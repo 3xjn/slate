@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/asher/slate/internal/registry"
+	"github.com/3xjn/slate/internal/registry"
 )
 
 type Result struct {

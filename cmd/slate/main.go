@@ -16,10 +16,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/asher/slate/internal/embed"
-	"github.com/asher/slate/internal/registry"
-	"github.com/asher/slate/internal/search"
-	"github.com/asher/slate/internal/store"
+	"github.com/3xjn/slate/internal/embed"
+	"github.com/3xjn/slate/internal/registry"
+	"github.com/3xjn/slate/internal/search"
+	"github.com/3xjn/slate/internal/store"
 )
 
 const usage = `Usage: slate <command> [options]
